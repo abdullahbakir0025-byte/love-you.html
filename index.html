@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Love You · Eclipse</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { touch-action: none; -webkit-tap-highlight-color: transparent; user-select: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .vignette {
+    position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55) 100%);
+  }
+  #hint {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    font: 11px/1.4 system-ui, -apple-system, sans-serif; letter-spacing: .16em;
+    text-transform: uppercase; color: rgba(255,170,205,.5);
+    pointer-events: none; white-space: nowrap; transition: opacity 1.4s ease;
+  }
+  #hint.hide { opacity: 0; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div class="vignette"></div>
+<div id="hint">tap · next scene &nbsp;·&nbsp; double-tap · replay &nbsp;·&nbsp; space · pause</div>
+
+<script>
+'use strict';
+
+/* =====================================================================
+   1. CONFIG — everything you'd want to customise lives here
+   ===================================================================== */
+const params = new URLSearchParams(location.search);
+
+const CONFIG = {
+  text: params.get('text') || 'Love You',
+  font: '"Dancing Script", "Segoe Script", "Brush Script MT", cursive',
+  fontWeight: 600,
+
+  colors: {
+    crimson: '#ff1e42',
+    magenta: '#ff4da6',
+    pink:    '#ff77c2',
+    white:   '#ffffff',
+  },
+  whiteGlow: '#ff9ccf',
+
+  timeline: [
+    { name: 'drift',    dur: 7   },
+    { name: 'vortex',   dur: 13  },
+    { name: 'tilt',     dur: 3.5 },
+    { name: 'converge', dur: 6   },
+    { name: 'heart',    dur: 10  },
+    { name: 'outro',    dur: 2.5 },
+  ],
+  speed: 1,
+  fadeIn: 1.6,
+
+  words: {
+    areaPerWord: 3000, min: 220, max: 540,
+    minSize: 9, maxSize: 36,
+    angle: -0.12,
+    speed: [18, 100],
+    ghosts: 3, ghostTime: 0.07, ghostMax: 45, ghostAlpha: 0.42,
+  },
+
+  suck: { start: 0.08, spread: 0.5, dur: 0.3, turns: 1.6, feedGlow: 0.35 },
+
+  explosion: { dur: 2.2, flash: 0.6, ringFling: 2.5, maxDelay: 0.25 },
+
+  ring: {
+    areaPerParticle: 650, min: 1200, max: 3400,
+    photonShare: 0.14, cloudShare: 0.07,
+    coreSize: 0.11, spin: 1, streak: 0.22, exitSpread: 1.9, depth: 0.35,
+    keys: [
+      { u: 0.00, tilt: 0.92, orient: -0.35, light: -1.2, cres: 0.45, glow: 0.85 },
+      { u: 0.22, tilt: 0.60, orient: -0.15, light: -0.4, cres: 0.75, glow: 1.00 },
+      { u: 0.45, tilt: 0.06, orient:  1.57, light:  1.57, cres: 0.30, glow: 1.25 },
+      { u: 0.70, tilt: 0.42, orient:  2.20, light:  2.60, cres: 0.95, glow: 1.15 },
+      { u: 1.00, tilt: 0.85, orient:  2.90, light:  4.20, cres: 0.60, glow: 1.00 },
+    ],
+  },
+
+  heart: {
+    scale: 0.023, stretchY: 1.12, outlineShare: 0.24, maxDelay: 0.35, swirlTurns: 0.75,
+    bpm: 58, pulse: 0.05, breath: 0.012, beatGlow: 0.45, depth: 0.55, settle: 5,
+  },
+
+  // The word the heart "says" on each beat
+  name: {
+    text: params.get('name') || 'Hana',
+    weight: 700,      // bolder than the "Love You" words
+    size: 8,          // font size relative to the heart
+    yOffset: -0.6,    // nudge up (negative) or down (positive)
+    pop: 0.1,         // swell on each beat
+    hold: 0.6,        // how long it stays per beat (0–0.9 of a beat)
+    backdrop: 0.85,   // dark halo behind the name (0 = off)
+    clearWords: 0.75, // how much heart words fade behind the name (0 = none)
+  },
+
+  fx: { maxDPR: 2, bloom: 0.5, bloomWide: 0.38, parallax: 26, spriteSizes: [22, 44, 88] },
+
+  looks: {
+    drift:    { wordAlpha: 1,    wordSize: 1,    wordSpeed: 1,    wordTilt: 0, ring: 0, heartGlow: 0 },
+    vortex:   { wordAlpha: 0.8,  wordSize: 0.85, wordSpeed: 1.1,  wordTilt: 0, ring: 1, heartGlow: 0 },
+    tilt:     { wordAlpha: 0.95, wordSize: 1,    wordSpeed: 0.35, wordTilt: 1, ring: 0, heartGlow: 0 },
+    converge: { wordAlpha: 1,    wordSize: 1,    wordSpeed: 0.35, wordTilt: 1, ring: 0, heartGlow: 0.45 },
+    heart:    { wordAlpha: 1,    wordSize: 1,    wordSpeed: 0.35, wordTilt: 1, ring: 0, heartGlow: 1 },
+    outro:    { wordAlpha: 1,    wordSize: 1,    wordSpeed: 0.35, wordTilt: 1, ring: 0, heartGlow: 1 },
+  },
+};
+
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  CONFIG.words.ghosts = 1; CONFIG.fx.parallax = 0; CONFIG.speed = 0.75;
+}
+
+/* =====================================================================
+   2. UTILITIES
+   ===================================================================== */
+const TAU = Math.PI * 2;
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = t => t * t * (3 - 2 * t);
+const easeInOutCubic = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const easeOutExpo = t => t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
+const rand = (a = 1, b) => b === undefined ? Math.random() * a : a + Math.random() * (b - a);
+const pick = arr => arr[(Math.random() * arr.length) | 0];
+const gauss = () => { let u = 0; while (!u) u = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * Math.random()); };
+const approach = (cur, target, rate, dt) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
+const wrapAngle = a => ((a + Math.PI) % TAU + TAU) % TAU - Math.PI;
+function rgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
+}
+
+/* =====================================================================
+   3. CANVAS + HIGH-DPI SETUP
+   ===================================================================== */
+const view = document.getElementById('view');
+const vctx = view.getContext('2d');
+const bloomA = document.createElement('canvas'), bactx = bloomA.getContext('2d');
+const bloomB = document.createElement('canvas'), bbctx = bloomB.getContext('2d');
+const hint = document.getElementById('hint');
+
+let W = 0, H = 0, DPR = 1, MIN = 1, CX = 0, CY = 0;
+
+function resize() {
+  const oldW = W, oldH = H;
+  DPR = Math.min(window.devicePixelRatio || 1, CONFIG.fx.maxDPR);
+  W = innerWidth; H = innerHeight; MIN = Math.min(W, H); CX = W / 2; CY = H / 2;
+
+  view.width = Math.round(W * DPR); view.height = Math.round(H * DPR);
+  bloomA.width = Math.max(1, Math.round(W / 4));  bloomA.height = Math.max(1, Math.round(H / 4));
+  bloomB.width = Math.max(1, Math.round(W / 12)); bloomB.height = Math.max(1, Math.round(H / 12));
+  for (const c of [vctx, bactx, bbctx]) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
+
+  if (oldW && words.length) {
+    const sx = W / oldW, sy = H / oldH;
+    for (const w of words) { w.x *= sx; w.y *= sy; w.fresh = true; }
+    for (const s of stars) { s.x *= sx; s.y *= sy; }
+  }
+}
+
+/* =====================================================================
+   4. PRE-RENDERED SPRITES
+   ===================================================================== */
+const SPR = { text: {}, dot: {}, name: null };
+
+function makeTextSprite(fill, glow, px) {
+  const c = document.createElement('canvas'), x = c.getContext('2d');
+  const font = `${CONFIG.fontWeight} ${px}px ${CONFIG.font}`;
+  x.font = font;
+  const tw = Math.ceil(x.measureText(CONFIG.text).width);
+  const pad = Math.ceil(px * 0.45);
+  c.width = tw + pad * 2; c.height = Math.ceil(px * 1.35) + pad * 2;
+  x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const cx = c.width / 2, cy = c.height / 2;
+  x.fillStyle = fill; x.shadowColor = glow;
+  x.shadowBlur = px * 0.32; x.fillText(CONFIG.text, cx, cy);
+  x.shadowBlur = px * 0.12; x.fillText(CONFIG.text, cx, cy);
+  x.shadowBlur = 0; x.globalCompositeOperation = 'lighter';
+  x.globalAlpha = 0.3; x.fillStyle = '#fff'; x.fillText(CONFIG.text, cx, cy);
+  return { c, px, w: c.width, h: c.height };
+}
+
+function makeNameSprite(px) {
+  const c = document.createElement('canvas'), x = c.getContext('2d');
+  const font = `${CONFIG.name.weight} ${px}px ${CONFIG.font}`;
+  x.font = font;
+  const tw = Math.ceil(x.measureText(CONFIG.name.text).width);
+  const pad = Math.ceil(px * 0.7);
+  c.width = tw + pad * 2; c.height = Math.ceil(px * 1.4) + pad * 2;
+  x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.lineJoin = 'round';
+  const cx = c.width / 2, cy = c.height / 2, t = CONFIG.name.text;
+
+  // 1. wide crimson aura
+  x.shadowColor = CONFIG.colors.crimson; x.shadowBlur = px * 0.5;
+  x.fillStyle = CONFIG.colors.crimson; x.fillText(t, cx, cy); x.fillText(t, cx, cy);
+  // 2. dark outline for contrast against the bright heart
+  x.shadowBlur = 0;
+  x.lineWidth = px * 0.08; x.strokeStyle = 'rgba(35,0,10,0.95)'; x.strokeText(t, cx, cy);
+  // 3. pink-glowing white letters
+  x.shadowColor = CONFIG.colors.pink; x.shadowBlur = px * 0.15;
+  x.fillStyle = '#ffffff'; x.fillText(t, cx, cy);
+  // 4. crisp white core
+  x.shadowBlur = 0; x.fillText(t, cx, cy);
+  return { c, px, w: c.width, h: c.height };
+}
+
+function makeDot(color) {
+  const s = 32, c = document.createElement('canvas'), x = c.getContext('2d');
+  c.width = c.height = s;
+  const g = x.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.2, rgba(color, 0.95));
+  g.addColorStop(0.5, rgba(color, 0.28));
+  g.addColorStop(1, rgba(color, 0));
+  x.fillStyle = g; x.fillRect(0, 0, s, s);
+  return c;
+}
+
+function buildSprites() {
+  for (const key of Object.keys(CONFIG.colors)) {
+    const fill = CONFIG.colors[key];
+    const glow = key === 'white' ? CONFIG.whiteGlow : fill;
+    SPR.text[key] = CONFIG.fx.spriteSizes.map(px => makeTextSprite(fill, glow, px));
+    SPR.dot[key] = makeDot(glow);
+  }
+  SPR.name = makeNameSprite(220);
+}
+
+function spriteFor(key, devPx) {
+  const arr = SPR.text[key];
+  for (const s of arr) if (s.px >= devPx * 0.9) return s;
+  return arr[arr.length - 1];
+}
+
+function drawText(ctx, key, x, y, px, rot, alpha) {
+  if (alpha < 0.01 || px < 0.8) return;
+  const dev = px * DPR, spr = spriteFor(key, dev), s = dev / spr.px;
+  const c = Math.cos(rot) * s, sn = Math.sin(rot) * s;
+  ctx.setTransform(c, sn, -sn, c, x * DPR, y * DPR);
+  ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+  ctx.drawImage(spr.c, -spr.w / 2, -spr.h / 2);
+  if (alpha > 1) { ctx.globalAlpha = Math.min(1, alpha - 1); ctx.drawImage(spr.c, -spr.w / 2, -spr.h / 2); }
+}
+
+function drawStreak(ctx, spr, x, y, angle, len, wid, alpha) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  ctx.globalAlpha = alpha;
+  ctx.setTransform(c * DPR, s * DPR, -s * DPR, c * DPR, x * DPR, y * DPR);
+  ctx.drawImage(spr, -len / 2, -wid / 2, len, wid);
+}
+
+/* =====================================================================
+   5. ENTITIES
+   ===================================================================== */
+let stars = [], words = [], ring = [];
+const DISK = 0, PHOTON = 1, CLOUD = 2;
+
+function heartPoint(t) {
+  const s = Math.sin(t);
+  return [16 * s * s * s, 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)];
+}
+
+function createStars() {
+  stars = [];
+  const n = clamp(Math.round(W * H / 9000), 60, 220);
+  for (let i = 0; i < n; i++) stars.push({
+    x: rand(W), y: rand(H), z: rand(0.05, 0.3), size: rand(1.2, 3),
+    alpha: rand(0.08, 0.32), color: pick(['white', 'crimson', 'pink']),
+    tw: rand(0.5, 2), ph: rand(TAU),
+  });
+}
+
+function createWords() {
+  const C = CONFIG.words, HC = CONFIG.heart;
+  const n = clamp(Math.round(W * H / C.areaPerWord), C.min, C.max);
+  words = [];
+  for (let i = 0; i < n; i++) {
+    const outline = Math.random() < HC.outlineShare;
+    const t = rand(TAU);
+    const [bx, by] = heartPoint(t);
+    const s = outline ? 1 + gauss() * 0.02 : Math.pow(Math.random(), 0.55);
+
+    let color;
+    if (outline || s > 0.9) color = pick(['white', 'white', 'pink', 'magenta']);
+    else if (s < 0.3)       color = pick(['white', 'pink', 'pink', 'magenta']);
+    else                    color = pick(['crimson', 'crimson', 'crimson', 'magenta', 'pink']);
+
+    const hRot = gauss() * (outline ? 0.1 : 0.2);
+
+    const z = 0.22 + 0.78 * Math.pow(Math.random(), 0.9);
+    const speed = lerp(C.speed[0], C.speed[1], z) * rand(0.8, 1.2);
+    const ang = C.angle + gauss() * 0.07;
+
+    words.push({
+      color, z,
+      size: lerp(C.minSize, C.maxSize, Math.pow(z, 1.6)) * rand(0.85, 1.15),
+      alpha: 0.25 + 0.75 * z,
+      vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed,
+      tiltRot: clamp(gauss() * 0.5, -1.1, 1.1),
+      hx: bx * s, hy: by * s, hRot,
+      hSize: outline ? rand(0.3, 0.45) : lerp(0.85, 0.42, s) * rand(0.8, 1.15),
+      hAlpha: outline ? 1 : (s < 0.3 ? 0.9 : 0.5 + 0.45 * s),
+      phase: rand(TAU), delay: rand(0, HC.maxDelay), spin: Math.random() < 0.5 ? -1 : 1,
+      suckDelay: CONFIG.suck.start + rand(0, CONFIG.suck.spread),
+      bDelay: rand(0, CONFIG.explosion.maxDelay),
+      x: 0, y: 0, cx: 0, cy: 0, px: 0, py: 0, rot: 0, curSize: 0, curAlpha: 0, pz: z,
+      sx: 0, sy: 0, srot: 0, ssize: 0, salpha: 0, a0: 0, r0: 0, rT: 0, da: 0,
+      bx0: 0, by0: 0, ox: 0, oy: 0, fresh: true,
+    });
+  }
+}
+
+function resetWords() {
+  for (const w of words) {
+    w.x = rand(-40, W + 40); w.y = rand(-20, H + 20);
+    w.cx = w.x; w.cy = w.y; w.rot = 0; w.pz = w.z; w.fresh = true;
+  }
+}
+
+function createRing() {
+  const C = CONFIG.ring;
+  const n = clamp(Math.round(W * H / C.areaPerParticle), C.min, C.max);
+  ring = [];
+  for (let i = 0; i < n; i++) {
+    const u = Math.random();
+    const type = u < C.photonShare ? PHOTON : u < C.photonShare + C.cloudShare ? CLOUD : DISK;
+    let r, size, alpha, color;
+    if (type === PHOTON) {
+      r = 1 + Math.pow(Math.random(), 2) * 0.08; size = rand(1, 2.4); alpha = rand(0.55, 1);
+      color = pick(['white', 'white', 'pink']);
+    } else if (type === CLOUD) {
+      r = rand(1.25, 2.7); size = rand(14, 34); alpha = rand(0.035, 0.08);
+      color = pick(['crimson', 'magenta', 'crimson']);
+    } else {
+      r = 1.1 + Math.pow(Math.random(), 1.7) * 1.8; size = rand(1, 3.2); alpha = rand(0.3, 0.9);
+      color = r < 1.35 ? pick(['white', 'white', 'pink'])
+            : r < 1.9  ? pick(['pink', 'magenta', 'crimson'])
+            :            pick(['crimson', 'crimson', 'magenta']);
+    }
+    ring.push({
+      type, r, size, alpha, color, a: rand(TAU),
+      w: (0.5 + Math.random() * 0.3) / Math.pow(r, 1.5) * (type === PHOTON ? 1.5 : 1),
+      h: gauss() * 0.045 * r, flick: rand(TAU),
+      x: 0, y: 0, ang: 0, len: 0, front: false,
+    });
+  }
+}
+
+/* =====================================================================
+   6. TIMELINE / STATE
+   ===================================================================== */
+const TL = CONFIG.timeline;
+let starts = [], TOTAL = 0;
+function buildTimeline() {
+  starts = []; TOTAL = 0;
+  for (const p of TL) { starts.push(TOTAL); TOTAL += p.dur; }
+}
+function phaseAt(t) {
+  for (let i = 0; i < TL.length; i++)
+    if (t < starts[i] + TL[i].dur) return { i, name: TL[i].name, local: t - starts[i], dur: TL[i].dur };
+  const i = TL.length - 1;
+  return { i, name: TL[i].name, local: TL[i].dur, dur: TL[i].dur };
+}
+
+const G = { ...CONFIG.looks.drift };
+const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
+let time = 0, seqT = 0, lastNow = 0, paused = false;
+let lastPhase = null, vortexU = 0, heartTime = 0;
+let burstTime = -1;
+let absorbedFrac = 0, feedLevel = 0;
+const NAME = { vis: 0, pop: 0, x: 0, y: 0, px: 0 };   // live state of the spoken name
+
+function heartScreen(w, sc) {
+  return [CX + w.hx * sc, CY - (w.hy + 2.5) * sc * CONFIG.heart.stretchY];
+}
+
+function setPolar(w, tx, ty) {
+  w.a0 = Math.atan2(w.sy - CY, w.sx - CX); w.r0 = Math.hypot(w.sx - CX, w.sy - CY);
+  const aT = Math.atan2(ty - CY, tx - CX);
+  w.rT = Math.hypot(tx - CX, ty - CY);
+  w.da = wrapAngle(aT - w.a0) + CONFIG.heart.swirlTurns * TAU;
+}
+
+function snapshot(w) {
+  w.sx = w.cx; w.sy = w.cy; w.srot = w.rot; w.ssize = w.curSize; w.salpha = w.curAlpha;
+}
+
+function beginVortex() {
+  feedLevel = 0; burstTime = -1;
+  for (const w of words) {
+    snapshot(w);
+    w.a0 = Math.atan2(w.sy - CY, w.sx - CX); w.r0 = Math.hypot(w.sx - CX, w.sy - CY);
+  }
+}
+
+function beginBurst() {
+  burstTime = 0;
+  const core = MIN * CONFIG.ring.coreSize;
+  for (const w of words) {
+    w.x = rand(-40, W + 40); w.y = rand(-20, H + 20);
+    const a = rand(TAU), r = rand(0, core * 0.4);
+    w.bx0 = CX + Math.cos(a) * r; w.by0 = CY + Math.sin(a) * r;
+    w.fresh = true;
+  }
+}
+
+function beginConverge() {
+  const sc = MIN * CONFIG.heart.scale;
+  for (const w of words) {
+    snapshot(w);
+    const [tx, ty] = heartScreen(w, sc);
+    setPolar(w, tx, ty);
+  }
+}
+
+function beginHeart() {
+  heartTime = 0;
+  const sc = MIN * CONFIG.heart.scale;
+  for (const w of words) {
+    const [tx, ty] = heartScreen(w, sc);
+    w.ox = w.cx - tx; w.oy = w.cy - ty;
+  }
+}
+
+function onEnter(name) {
+  if (name === 'vortex') beginVortex();
+  else if (name === 'tilt') beginBurst();
+  else if (name === 'converge') beginConverge();
+  else if (name === 'heart') beginHeart();
+}
+
+function restart() {
+  seqT = 0; lastPhase = null; vortexU = 0; heartTime = 0;
+  burstTime = -1; absorbedFrac = 0; feedLevel = 0; NAME.vis = 0;
+  Object.assign(G, CONFIG.looks.drift);
+  resetWords();
+}
+
+function nextPhase() {
+  const ph = phaseAt(seqT);
+  if (ph.i + 1 >= TL.length) restart(); else seqT = starts[ph.i + 1];
+}
+
+function heartbeat(t) {
+  const period = 60 / CONFIG.heart.bpm, q = (t % period) / period;
+  return Math.exp(-(((q - 0.12) / 0.05) ** 2)) + 0.55 * Math.exp(-(((q - 0.32) / 0.065) ** 2));
+}
+
+function updateName(ph) {
+  NAME.vis = 0;
+  if (ph.name !== 'heart' && ph.name !== 'outro') return;
+  const N = CONFIG.name, HC = CONFIG.heart;
+  const ramp = smooth(clamp((heartTime - 0.3) / 1.0));
+  if (ramp <= 0) return;
+  const period = 60 / HC.bpm, q = (heartTime % period) / period;
+  const env = smooth(clamp((q - 0.05) / 0.06)) * (1 - smooth(clamp((q - N.hold) / 0.3)));
+  NAME.vis = env * ramp;
+  NAME.pop = Math.exp(-(((q - 0.12) / 0.08) ** 2));
+  const sc = MIN * HC.scale, P = CONFIG.fx.parallax * HC.depth;
+  NAME.x = CX - mouse.x * P;
+  NAME.y = CY - mouse.y * P * 0.7 + N.yOffset * sc * HC.stretchY;
+  NAME.px = N.size * sc * (1 + N.pop * NAME.pop);
+}
+
+function sampleKeys(u) {
+  const k = CONFIG.ring.keys;
+  if (u <= k[0].u) return k[0];
+  for (let i = 1; i < k.length; i++) {
+    if (u <= k[i].u) {
+      const a = k[i - 1], b = k[i], f = smooth((u - a.u) / (b.u - a.u));
+      return { tilt: lerp(a.tilt, b.tilt, f), orient: lerp(a.orient, b.orient, f),
+               light: lerp(a.light, b.light, f), cres: lerp(a.cres, b.cres, f), glow: lerp(a.glow, b.glow, f) };
+    }
+  }
+  return k[k.length - 1];
+}
+
+/* =====================================================================
+   7. RENDER LAYERS
+   ===================================================================== */
+function drawStars(ctx) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const px = -mouse.x * CONFIG.fx.parallax, py = -mouse.y * CONFIG.fx.parallax * 0.7;
+  for (const s of stars) {
+    ctx.globalAlpha = s.alpha * (0.6 + 0.4 * Math.sin(time * s.tw + s.ph));
+    ctx.drawImage(SPR.dot[s.color], s.x + px * s.z - s.size / 2, s.y + py * s.z - s.size / 2, s.size, s.size);
+  }
+}
+
+function drawHeartGlow(ctx, beatK) {
+  const g = G.heartGlow;
+  if (g < 0.01) return;
+  const sc = MIN * CONFIG.heart.scale, P = CONFIG.fx.parallax * CONFIG.heart.depth;
+  const x = CX - mouse.x * P, y = CY - mouse.y * P * 0.7 - sc;
+  const r = 20 * sc * CONFIG.heart.stretchY * (1 + 0.05 * beatK);
+  const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+  grad.addColorStop(0, rgba(CONFIG.colors.crimson, 0.16 * g * (1 + 0.8 * beatK)));
+  grad.addColorStop(0.5, rgba(CONFIG.colors.magenta, 0.05 * g * (1 + 0.5 * beatK)));
+  grad.addColorStop(1, rgba(CONFIG.colors.crimson, 0));
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalAlpha = 1; ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+}
+
+// The heart "speaks" the name on every beat
+function drawName(ctx) {
+  const a = NAME.vis;
+  if (a < 0.01) return;
+  const N = CONFIG.name, px = NAME.px, x = NAME.x, y = NAME.y;
+
+  // Dark halo so the name sits on calm ground
+  if (N.backdrop > 0) {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.setTransform(DPR * 2, 0, 0, DPR, x * DPR, y * DPR);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, px * 1.15);
+    g.addColorStop(0, `rgba(0,0,0,${N.backdrop * a})`);
+    g.addColorStop(0.6, `rgba(0,0,0,${N.backdrop * a * 0.6})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 1; ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, px * 1.15, 0, TAU); ctx.fill();
+  }
+
+  const spr = SPR.name, s = (px * DPR) / spr.px;
+  ctx.setTransform(s, 0, 0, s, x * DPR, y * DPR);
+  // Solid pass (keeps the dark outline and pure white letters)
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = Math.min(1, a);
+  ctx.drawImage(spr.c, -spr.w / 2, -spr.h / 2);
+  // Glow pass that flares on the beat
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = Math.min(1, a * (0.35 + 0.5 * NAME.pop));
+  ctx.drawImage(spr.c, -spr.w / 2, -spr.h / 2);
+}
+
+function drawWords(ctx, ph, dt, beatK) {
+  const name = ph.name;
+  const mode = name === 'vortex' ? 'suck'
+             : name === 'tilt' ? 'burst'
+             : name === 'converge' ? 'converge'
+             : (name === 'heart' || name === 'outro') ? 'heart' : 'free';
+  const WC = CONFIG.words, HC = CONFIG.heart, S = CONFIG.suck, EX = CONFIG.explosion;
+  const sc = MIN * HC.scale;
+  const coreR = MIN * CONFIG.ring.coreSize;
+  const ringDepth = CONFIG.ring.depth;
+  const P = CONFIG.fx.parallax, parX = -mouse.x * P, parY = -mouse.y * P * 0.7;
+  const pulseK = 1 + HC.pulse * beatK + HC.breath * Math.sin(time * 1.25);
+  const decay = Math.exp(-HC.settle * dt);
+  const u = ph.local / ph.dur;
+  // Area around the name where heart words step back
+  const clearK = CONFIG.name.clearWords * NAME.vis;
+  const nRX = NAME.px * 1.7, nRY = NAME.px * 0.75;
+  let absorbed = 0;
+
+  for (const w of words) {
+    const [tx, ty] = heartScreen(w, sc);
+
+    if (mode === 'free' || mode === 'burst') {
+      w.x += w.vx * G.wordSpeed * dt; w.y += w.vy * G.wordSpeed * dt;
+      const m = w.size * 4;
+      if (w.x > W + m)  { w.x = -m;    w.y = rand(H); w.fresh = true; }
+      else if (w.x < -m){ w.x = W + m; w.y = rand(H); w.fresh = true; }
+      if (w.y > H + m)  { w.y = -m;    w.x = rand(W); w.fresh = true; }
+      else if (w.y < -m){ w.y = H + m; w.x = rand(W); w.fresh = true; }
+      w.cx = w.x; w.cy = w.y;
+      w.rot = w.tiltRot * G.wordTilt;
+      w.curSize = w.size * G.wordSize; w.curAlpha = w.alpha * G.wordAlpha;
+      w.pz = w.z;
+
+      if (mode === 'burst') {
+        const p = clamp((burstTime - w.bDelay) / EX.dur);
+        if (p < 1) {
+          const e = easeOutExpo(p);
+          w.cx = lerp(w.bx0, w.x, e); w.cy = lerp(w.by0, w.y, e);
+          w.rot += w.spin * (1 - e) * 2.5;
+          w.curSize *= lerp(0.25, 1, e);
+          w.curAlpha *= 1 + 0.8 * (1 - e);
+          w.pz = lerp(ringDepth, w.z, e);
+        }
+      }
+    } else if (mode === 'suck') {
+      const p = clamp((u - w.suckDelay) / S.dur);
+      if (p <= 0) {
+        w.sx += w.vx * G.wordSpeed * dt; w.sy += w.vy * G.wordSpeed * dt;
+        w.ssize = w.size * G.wordSize; w.salpha = w.alpha * G.wordAlpha; w.srot = 0;
+        w.a0 = Math.atan2(w.sy - CY, w.sx - CX); w.r0 = Math.hypot(w.sx - CX, w.sy - CY);
+      }
+      if (p >= 1) { absorbed++; w.fresh = true; continue; }
+      const e = Math.pow(p, 2.2);
+      const r = lerp(w.r0, coreR * 0.45, e);
+      const a = w.a0 + (0.35 + S.turns * e) * e * TAU;
+      w.cx = CX + Math.cos(a) * r; w.cy = CY + Math.sin(a) * r;
+      w.rot = w.srot + w.spin * e * 2.2;
+      w.curSize = w.ssize * lerp(1, 0.22, e);
+      const horizon = clamp((r - coreR * 0.8) / (coreR * 0.6));
+      w.curAlpha = w.salpha * (1 + 0.9 * Math.sin(Math.PI * Math.min(1, e * 1.15))) * horizon;
+      w.pz = lerp(w.z, ringDepth, Math.min(1, p * 1.5));
+    } else if (mode === 'converge') {
+      const p = clamp((u - w.delay) / (1 - HC.maxDelay));
+      if (p <= 0) {
+        w.sx += w.vx * 0.35 * dt; w.sy += w.vy * 0.35 * dt;
+        setPolar(w, tx, ty);
+      }
+      const e = easeInOutCubic(p);
+      const a = w.a0 + w.da * e, r = lerp(w.r0, w.rT, e);
+      w.cx = CX + Math.cos(a) * r; w.cy = CY + Math.sin(a) * r;
+      w.rot = lerp(w.srot, w.hRot, e) + Math.sin(Math.PI * e) * 0.7 * w.spin;
+      w.curSize = lerp(w.ssize, w.hSize * sc, e);
+      w.curAlpha = lerp(w.salpha, w.hAlpha, e) * (1 + 0.35 * Math.sin(Math.PI * e));
+      w.pz = lerp(w.z, HC.depth, e);
+    } else {
+      w.ox *= decay; w.oy *= decay;
+      w.cx = CX + (tx - CX) * pulseK + w.ox + Math.sin(time * 1.7 + w.phase) * 0.5;
+      w.cy = CY + (ty - CY) * pulseK + w.oy + Math.cos(time * 1.3 + w.phase) * 0.5;
+      w.rot = approach(w.rot, w.hRot, 4, dt);
+      w.curSize = approach(w.curSize, w.hSize * sc, 4, dt);
+      w.curAlpha = approach(w.curAlpha, w.hAlpha, 4, dt);
+      w.pz = approach(w.pz, HC.depth, 4, dt);
+    }
+
+    let size = w.curSize, alpha = w.curAlpha;
+    const rx = w.cx + parX * w.pz, ry = w.cy + parY * w.pz;
+    if (mode === 'heart') {
+      size *= 1 + HC.pulse * 0.6 * beatK;
+      alpha *= (0.85 + 0.15 * Math.sin(time * 2.4 + w.phase)) * (1 + HC.beatGlow * beatK);
+      if (clearK > 0.01) {
+        const dx = (rx - NAME.x) / nRX, dy = (ry - NAME.y) / nRY, d = dx * dx + dy * dy;
+        if (d < 1) alpha *= 1 - clearK * (1 - d);
+      }
+    }
+
+    if (!w.fresh && dt > 0 && WC.ghosts > 0) {
+      const dx = rx - w.px, dy = ry - w.py;
+      if (dx * dx + dy * dy < 40000) {
+        let gx = dx / dt * WC.ghostTime, gy = dy / dt * WC.ghostTime;
+        const len = Math.hypot(gx, gy);
+        if (len > 1.2) {
+          if (len > WC.ghostMax) { gx *= WC.ghostMax / len; gy *= WC.ghostMax / len; }
+          for (let k = 1; k <= WC.ghosts; k++)
+            drawText(ctx, w.color, rx - gx * k, ry - gy * k, size, w.rot,
+                     alpha * WC.ghostAlpha * Math.pow(0.6, k - 1));
+        }
+      }
+    }
+    w.fresh = false; w.px = rx; w.py = ry;
+    drawText(ctx, w.color, rx, ry, size, w.rot, alpha);
+  }
+  absorbedFrac = mode === 'suck' ? absorbed / words.length : 0;
+}
+
+function drawRingParticle(ctx, p, K, env, sizeK, flick, glow) {
+  const cres = p.type === PHOTON ? K.cres * 0.6 : K.cres;
+  const lit = (1 - cres) + cres * Math.pow(0.5 + 0.5 * Math.cos(p.a - K.light), 3);
+  const inner = p.type === DISK ? 1 + 1.3 * Math.exp(-(p.r - 1.1) * 3.5) : 1;
+  let a = p.alpha * lit * inner * env * glow * (0.78 + 0.22 * Math.sin(flick + p.flick));
+  if (a < 0.01) return;
+  if (a > 1) a = 1;
+  const spr = SPR.dot[p.color], s = p.size * sizeK;
+  if (p.type === CLOUD) {
+    ctx.globalAlpha = a; ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.drawImage(spr, p.x - s / 2, p.y - s / 2, s, s);
+    return;
+  }
+  drawStreak(ctx, spr, p.x, p.y, p.ang, Math.max(s, Math.min(s * 7, p.len)), s, a);
+}
+
+function drawRing(ctx, dt) {
+  const C = CONFIG.ring, EX = CONFIG.explosion, env = G.ring;
+  for (const p of ring) p.a += p.w * C.spin * dt;
+  if (env < 0.004) return;
+
+  const K = sampleKeys(vortexU);
+  const bE = burstTime >= 0 ? easeOutExpo(clamp(burstTime / 1.4)) : 0;
+  const flash = burstTime >= 0 ? 1 + 1.2 * Math.max(0, 1 - burstTime / 0.8) : 1;
+  const glow = K.glow * (1 + CONFIG.suck.feedGlow * feedLevel) * flash;
+
+  const base = MIN * C.coreSize;
+  const coreR = base * (0.55 + 0.45 * env) * (1 - bE);
+  const spread = base * lerp(C.exitSpread, 1, smooth(env)) * (1 + bE * EX.ringFling);
+  const P = CONFIG.fx.parallax * C.depth;
+  const ox = CX - mouse.x * P, oy = CY - mouse.y * P * 0.7;
+  const co = Math.cos(K.orient), so = Math.sin(K.orient);
+  const tilt = K.tilt, thick = Math.sqrt(Math.max(0, 1 - tilt * tilt));
+  const sizeK = 0.6 + MIN / 1600, flick = time * 4;
+
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  const hr = spread * 3.2;
+  const hg = ctx.createRadialGradient(ox, oy, base * 0.8, ox, oy, hr);
+  hg.addColorStop(0, rgba(CONFIG.colors.crimson, Math.min(1, 0.12 * env * glow)));
+  hg.addColorStop(0.4, rgba(CONFIG.colors.magenta, Math.min(1, 0.04 * env * glow)));
+  hg.addColorStop(1, rgba(CONFIG.colors.crimson, 0));
+  ctx.globalAlpha = 1; ctx.fillStyle = hg;
+  ctx.beginPath(); ctx.arc(ox, oy, hr, 0, TAU); ctx.fill();
+
+  for (const p of ring) {
+    const ca = Math.cos(p.a), sa = Math.sin(p.a);
+    let lx, ly, tx, ty, rr;
+    if (p.type === PHOTON) {
+      rr = p.r * (coreR + bE * spread * 1.2); lx = ca * rr; ly = sa * rr; tx = -sa; ty = ca; p.front = true;
+    } else {
+      rr = p.r * spread; lx = ca * rr; ly = sa * rr * tilt + p.h * spread * thick;
+      tx = -sa; ty = ca * tilt; p.front = sa > 0;
+    }
+    p.x = ox + lx * co - ly * so; p.y = oy + lx * so + ly * co;
+    p.ang = Math.atan2(tx * so + ty * co, tx * co - ty * so);
+    p.len = rr * p.w * C.spin * C.streak * (1 + bE * 3);
+    if (!p.front) drawRingParticle(ctx, p, K, env, sizeK, flick, glow);
+  }
+
+  if (coreR > 1) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = smooth(clamp(env));
+    const cg = ctx.createRadialGradient(ox, oy, 0, ox, oy, coreR * 1.04);
+    cg.addColorStop(0, 'rgba(0,0,0,1)'); cg.addColorStop(0.9, 'rgba(0,0,0,1)'); cg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(ox, oy, coreR * 1.04, 0, TAU); ctx.fill();
+
+    ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 1;
+    const rg = ctx.createRadialGradient(ox, oy, coreR * 0.92, ox, oy, coreR * 1.25);
+    rg.addColorStop(0, rgba(CONFIG.colors.pink, 0));
+    rg.addColorStop(0.3, rgba('#ffffff', Math.min(1, 0.5 * env * glow)));
+    rg.addColorStop(0.45, rgba(CONFIG.colors.pink, Math.min(1, 0.32 * env * glow)));
+    rg.addColorStop(1, rgba(CONFIG.colors.crimson, 0));
+    ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(ox, oy, coreR * 1.25, 0, TAU); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (const p of ring) if (p.front) drawRingParticle(ctx, p, K, env, sizeK, flick, glow);
+}
+
+function drawExplosion(ctx) {
+  const EX = CONFIG.explosion;
+  if (burstTime < 0 || burstTime > EX.dur + 0.5) return;
+  const P = CONFIG.fx.parallax * CONFIG.ring.depth;
+  const ox = CX - mouse.x * P, oy = CY - mouse.y * P * 0.7;
+  const core = MIN * CONFIG.ring.coreSize;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 1;
+
+  const f = clamp(1 - burstTime / EX.flash);
+  if (f > 0) {
+    const r = core * (1 + 5 * (1 - f));
+    const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, r);
+    g.addColorStop(0, rgba('#ffffff', 0.9 * f));
+    g.addColorStop(0.35, rgba(CONFIG.colors.pink, 0.45 * f));
+    g.addColorStop(1, rgba(CONFIG.colors.crimson, 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ox, oy, r, 0, TAU); ctx.fill();
+  }
+
+  const s = clamp(burstTime / (EX.dur * 0.8));
+  const e = 1 - Math.pow(1 - s, 3);
+  const R = core + e * Math.hypot(W, H) * 0.6;
+  const band = MIN * 0.05 * (1 + e);
+  const a = (1 - s) * 0.55;
+  if (a > 0.01) {
+    const g = ctx.createRadialGradient(ox, oy, Math.max(0, R - band), ox, oy, R + band);
+    g.addColorStop(0, rgba(CONFIG.colors.crimson, 0));
+    g.addColorStop(0.55, rgba(CONFIG.colors.pink, a));
+    g.addColorStop(0.7, rgba('#ffffff', a * 0.5));
+    g.addColorStop(1, rgba(CONFIG.colors.magenta, 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ox, oy, R + band, 0, TAU); ctx.fill();
+  }
+}
+
+function composite(master) {
+  bactx.globalCompositeOperation = 'copy'; bactx.drawImage(view, 0, 0, bloomA.width, bloomA.height);
+  bbctx.globalCompositeOperation = 'copy'; bbctx.drawImage(bloomA, 0, 0, bloomB.width, bloomB.height);
+  vctx.setTransform(1, 0, 0, 1, 0, 0);
+  vctx.globalCompositeOperation = 'lighter';
+  vctx.globalAlpha = CONFIG.fx.bloom;     vctx.drawImage(bloomA, 0, 0, view.width, view.height);
+  vctx.globalAlpha = CONFIG.fx.bloomWide; vctx.drawImage(bloomB, 0, 0, view.width, view.height);
+  if (master < 1) {
+    vctx.globalCompositeOperation = 'source-over';
+    vctx.globalAlpha = 1 - master; vctx.fillStyle = '#000';
+    vctx.fillRect(0, 0, view.width, view.height);
+  }
+}
+
+/* =====================================================================
+   8. MAIN LOOP
+   ===================================================================== */
+function frame(now) {
+  requestAnimationFrame(frame);
+  let dt = Math.min(0.05, (now - lastNow) / 1000 || 0);
+  lastNow = now;
+  if (paused) return;
+  dt *= CONFIG.speed;
+  time += dt; seqT += dt;
+  if (seqT >= TOTAL) restart();
+
+  const ph = phaseAt(seqT);
+  if (ph.name !== lastPhase) { onEnter(ph.name); lastPhase = ph.name; }
+  if (burstTime >= 0) burstTime += dt;
+
+  const look = CONFIG.looks[ph.name];
+  for (const k in look) {
+    const rate = k === 'ring' ? (ph.name === 'tilt' ? 1.8 : 1.1) : 1.6;
+    G[k] = approach(G[k], look[k], rate, dt);
+  }
+  if (ph.name === 'vortex') {
+    vortexU = ph.local / ph.dur;
+    feedLevel = approach(feedLevel, absorbedFrac, 3, dt);
+  }
+
+  let beatK = 0;
+  if (ph.name === 'heart' || ph.name === 'outro') {
+    heartTime += dt;
+    beatK = heartbeat(heartTime) * smooth(clamp(heartTime / 1.2));
+  }
+
+  mouse.x = approach(mouse.x, mouse.tx + Math.sin(time * 0.23) * 0.12, 2.5, dt);
+  mouse.y = approach(mouse.y, mouse.ty + Math.cos(time * 0.17) * 0.10, 2.5, dt);
+  updateName(ph);
+
+  vctx.setTransform(1, 0, 0, 1, 0, 0);
+  vctx.globalCompositeOperation = 'source-over'; vctx.globalAlpha = 1;
+  vctx.fillStyle = '#000'; vctx.fillRect(0, 0, view.width, view.height);
+
+  vctx.globalCompositeOperation = 'lighter';
+  drawStars(vctx);
+  drawHeartGlow(vctx, beatK);
+  drawWords(vctx, ph, dt, beatK);
+  drawName(vctx);
+  drawRing(vctx, dt);
+  drawExplosion(vctx);
+
+  const master = smooth(clamp(seqT / CONFIG.fadeIn)) *
+                 (ph.name === 'outro' ? 1 - smooth(clamp(ph.local / ph.dur)) : 1);
+  composite(master);
+}
+
+/* =====================================================================
+   9. INPUT
+   ===================================================================== */
+addEventListener('pointermove', e => { mouse.tx = (e.clientX / W) * 2 - 1; mouse.ty = (e.clientY / H) * 2 - 1; });
+document.addEventListener('pointerout', e => { if (!e.relatedTarget) { mouse.tx = 0; mouse.ty = 0; } });
+addEventListener('pointerup', e => { if (e.pointerType === 'touch') { mouse.tx = 0; mouse.ty = 0; } });
+
+let clickTimer = null;
+view.addEventListener('click', () => {
+  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; restart(); }
+  else clickTimer = setTimeout(() => { clickTimer = null; nextPhase(); }, 260);
+});
+
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { paused = !paused; e.preventDefault(); }
+  else if (e.key === 'ArrowRight' || e.key === 'n') nextPhase();
+  else if (e.key === 'r') restart();
+  else if (e.key === 'h') hint.classList.toggle('hide');
+});
+
+let resizeQueued = false;
+addEventListener('resize', () => {
+  if (resizeQueued) return;
+  resizeQueued = true;
+  requestAnimationFrame(() => { resizeQueued = false; resize(); });
+});
+document.addEventListener('visibilitychange', () => { lastNow = performance.now(); });
+
+/* =====================================================================
+   10. BOOT
+   ===================================================================== */
+async function boot() {
+  resize();
+  try {
+    await Promise.race([
+      Promise.all([
+        document.fonts.load(`${CONFIG.fontWeight} 40px ${CONFIG.font}`),
+        document.fonts.load(`${CONFIG.name.weight} 40px ${CONFIG.font}`),
+      ]),
+      new Promise(r => setTimeout(r, 2000)),
+    ]);
+  } catch (e) {}
+  buildSprites();
+  createStars(); createWords(); createRing();
+  buildTimeline(); restart();
+  setTimeout(() => hint.classList.add('hide'), 5500);
+  lastNow = performance.now();
+  requestAnimationFrame(frame);
+}
+boot();
+</script>
+</body>
+</html>
